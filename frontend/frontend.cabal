@@ -197,8 +197,6 @@ library
                     , ghcjs-dom
                     , jsaddle
                     , lens
-                    , modern-uri
-                    , obelisk-executable-config-lookup
                     , obelisk-frontend
                     , obelisk-generated-static
                     , obelisk-route

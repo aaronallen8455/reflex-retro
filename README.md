@@ -39,6 +39,5 @@ directory. Boards are saved as `saved-state-<board>.json` in that working
 directory, which also holds the binary and assets, so they do not survive a
 container restart yet.
 
-The frontend builds its websocket URL from `config/common/route`, which is
-baked into the build: set it to the public URL before building for
-deployment.
+The frontend connects its websocket to the host that served the page (`ws://`
+or `wss://` to match), so one image works behind any hostname or ingress.

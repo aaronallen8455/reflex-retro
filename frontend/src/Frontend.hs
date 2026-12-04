@@ -9,7 +9,6 @@ module Frontend
   , module Main
   ) where
 
-import qualified Obelisk.Configs as Cfg
 import           Obelisk.Frontend
 import           Obelisk.Route
 import           Obelisk.Route.Frontend
@@ -34,11 +33,9 @@ frontend = Frontend
         FrontendRouteBoard -> do
           boardName <- sample . current =<< askRoute
 
-          mbBaseURI <- Cfg.getTextConfig "common/route"
-
           _ <- prerender (text "Loading...") $ mdo
 
-            wsEvents <- connectWebSocket mbBaseURI boardName mainEvents
+            wsEvents <- connectWebSocket boardName mainEvents
 
             modelDyn <- foldDyn Main.applyEvents
                                 Main.initModel
