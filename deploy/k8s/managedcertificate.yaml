@@ -1,0 +1,9 @@
+# A Google-managed TLS certificate. It is issued once the hostname's DNS
+# record points at the Ingress's static IP, which can take up to an hour.
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: reflex-retro
+spec:
+  domains:
+    - retro.example.com

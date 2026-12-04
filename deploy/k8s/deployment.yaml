@@ -1,0 +1,56 @@
+# Boards are held in the server's memory, so there must be exactly one
+# replica, and the old pod must have saved its boards and exited before the
+# new one starts: Recreate, never RollingUpdate.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reflex-retro
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  template:
+    spec:
+      serviceAccountName: reflex-retro
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      # On SIGTERM the backend saves every changed board to the bucket, with
+      # retries, before exiting.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: backend
+          image: reflex-retro
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: reflex-retro
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

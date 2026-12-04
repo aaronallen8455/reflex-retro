@@ -1,0 +1,22 @@
+# An external HTTPS load balancer (GKE Ingress) for the app's hostname.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: reflex-retro
+  annotations:
+    kubernetes.io/ingress.class: gce
+    kubernetes.io/ingress.global-static-ip-name: reflex-retro-ip
+    networking.gke.io/managed-certificates: reflex-retro
+    networking.gke.io/v1beta1.FrontendConfig: reflex-retro
+spec:
+  rules:
+    - host: retro.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: reflex-retro
+                port:
+                  name: http

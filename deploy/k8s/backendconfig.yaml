@@ -1,0 +1,14 @@
+# Load balancer settings for the Service.
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: reflex-retro
+spec:
+  # For websockets this is the longest a connection stays open (the default,
+  # 30 seconds, would drop every board's connection twice a minute). When it
+  # closes, the frontend reconnects and the server resends the board.
+  timeoutSec: 3600
+  healthCheck:
+    type: HTTP
+    requestPath: /
+    port: 8000

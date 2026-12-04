@@ -1,0 +1,8 @@
+# Redirect http:// to https://.
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: reflex-retro
+spec:
+  redirectToHttps:
+    enabled: true

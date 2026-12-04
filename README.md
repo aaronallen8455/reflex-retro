@@ -76,28 +76,68 @@ seconds, and on SIGTERM/SIGINT, to one of:
 If a saved board can't be read, the connection fails instead of opening an
 empty board that would be saved over it.
 
-### Deploying to GKE Autopilot
+### Deploying to GKE
 
-Board state is in memory, so run **exactly one replica**, and make sure the old
-pod has exited before the new one starts: `strategy: Recreate`. Kubernetes
-sends SIGTERM and waits 30 seconds (`terminationGracePeriodSeconds`), which is
-when the backend saves every changed board.
+`scripts/deploy` deploys the current commit from your Mac: it builds the
+x86_64 image (`scripts/build-image --amd64`), pushes it to Artifact Registry
+tagged with the commit, and applies the manifests in `deploy/k8s` with the
+image pinned by digest, then waits for the rollout.
 
-One-time setup (replace the placeholders):
+    scripts/deploy            # asks before building and deploying
+    scripts/deploy -y         # doesn't ask
+    scripts/deploy --render   # print the manifests, change nothing
+
+It refuses to run with uncommitted changes, since the image is tagged with the
+commit. It needs `kubectl`, and `gcloud` logged in as an account that can push
+to the registry.
+
+The manifests (`deploy/k8s`):
+
+- a Deployment of **exactly one replica** with `strategy: Recreate`, because
+  boards are held in memory: the old pod saves its boards on SIGTERM and exits
+  before the new one starts (allowed 60 seconds). It runs as a non-root user
+  with a read-only root filesystem, on `amd64` nodes;
+- a ServiceAccount, `reflex-retro`, for Workload Identity;
+- a Service, and an Ingress (an external HTTPS load balancer) on a reserved
+  static IP, with a Google-managed certificate and an http-to-https redirect;
+- a BackendConfig that raises the load balancer's timeout from 30 seconds to
+  an hour, which for websockets is how long a connection stays open. The
+  frontend reconnects when one closes.
+
+Settings are in `deploy/config.env`: replace each `CHANGE-ME`.
+
+#### One-time setup
+
+Replace `PROJECT_ID`, `PROJECT_NUMBER`, `REGION`, `REPOSITORY`, `BUCKET`,
+`NAMESPACE`, `CLUSTER` and `HOSTNAME`:
+
+    # Artifact Registry repository for the image
+    gcloud artifacts repositories create REPOSITORY --repository-format=docker --location=REGION
+    # (pushing needs roles/artifactregistry.writer on it)
 
     # Bucket, with boards deleted 90 days after their last save
     gcloud storage buckets create gs://BUCKET --location=REGION --uniform-bucket-level-access
     gcloud storage buckets update gs://BUCKET --lifecycle-file=deploy/gcs-lifecycle.json
 
-    # A Kubernetes service account for the pod, allowed to read and write
-    # objects in the bucket through Workload Identity (always on in Autopilot)
-    kubectl create serviceaccount reflex-retro --namespace NAMESPACE
+    # Let the pod's service account read and write objects in the bucket
     gcloud storage buckets add-iam-policy-binding gs://BUCKET \
       --role=roles/storage.objectUser \
       --member=principal://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/PROJECT_ID.svc.id.goog/subject/ns/NAMESPACE/sa/reflex-retro
 
-Then in the Deployment's pod spec, set `serviceAccountName: reflex-retro` and
-the `BOARD_BUCKET` environment variable. Every save replaces the board's
-object, so the lifecycle rule deletes only boards untouched for 90 days; keep
-object versioning off, or old versions would be kept as well.
+    # Static IP for the load balancer; point HOSTNAME's DNS A record at it
+    gcloud compute addresses create reflex-retro-ip --global
+    gcloud compute addresses describe reflex-retro-ip --global --format='value(address)'
 
+    # kubectl access (needs gke-gcloud-auth-plugin), and the namespace
+    gcloud container clusters get-credentials CLUSTER --region REGION
+    kubectl create namespace NAMESPACE
+
+Workload Identity is always on in Autopilot. On a Standard cluster, enable it
+on the cluster and on the node pool, or the pod can't reach the bucket.
+
+The certificate is issued once the DNS record points at the static IP; until
+then, which can take up to an hour, https:// doesn't work.
+
+Every save replaces the board's object, so the lifecycle rule deletes only
+boards untouched for 90 days; keep object versioning off, or old versions
+would be kept as well.

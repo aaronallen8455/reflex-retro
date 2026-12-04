@@ -1,0 +1,21 @@
+# Base manifests for reflex-retro on GKE. scripts/deploy applies them through
+# an overlay that fills in the namespace, image, bucket and hostname from
+# deploy/config.env; the values here are placeholders.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/name: reflex-retro
+    includeSelectors: true
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - backendconfig.yaml
+  - frontendconfig.yaml
+  - managedcertificate.yaml
+  - ingress.yaml
+configMapGenerator:
+  - name: reflex-retro
+    literals:
+      - BOARD_BUCKET=CHANGE-ME

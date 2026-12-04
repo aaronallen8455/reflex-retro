@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Build the x86_64 image of the current commit, push it to Artifact Registry,
+# and deploy it to GKE.
+#
+#   scripts/deploy            # build, push, apply, wait for the rollout
+#   scripts/deploy -y         # the same, without asking first
+#   scripts/deploy --render   # only print the manifests it would apply
+#
+# Settings come from deploy/config.env (or the file in $DEPLOY_CONFIG).
+# Needs kubectl with a context for the cluster, gcloud logged in as an
+# account that can push to the registry, and what scripts/build-image
+# --amd64 needs (OrbStack with Rosetta).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CONFIG="${DEPLOY_CONFIG:-$ROOT/deploy/config.env}"
+# The x86_64 container scripts/dev-container --amd64 starts; scripts/build-image
+# leaves the image there at /tmp/image.
+BUILD_CONTAINER=reflex-retro-amd64
+
+die() { echo "deploy: $*" >&2; exit 1; }
+
+render_only=0
+yes=0
+for arg in "$@"; do
+  case "$arg" in
+    --render) render_only=1 ;;
+    -y|--yes) yes=1 ;;
+    *) die "unknown argument: $arg (expected --render or -y)" ;;
+  esac
+done
+
+[[ -f $CONFIG ]] || die "no settings file at $CONFIG"
+# shellcheck source=/dev/null
+source "$CONFIG"
+for var in KUBE_CONTEXT NAMESPACE REGISTRY BOARD_BUCKET APP_HOST STATIC_IP_NAME; do
+  val="${!var:-}"
+  [[ -n $val && $val != *CHANGE-ME* ]] || die "set $var in $CONFIG"
+  # These go into YAML unquoted.
+  [[ $val =~ ^[A-Za-z0-9._/:-]+$ ]] || die "$var has unexpected characters: $val"
+done
+
+# Print a kustomization that applies deploy/k8s with these settings. $1 is
+# the image's reference: "newTag: ..." or "digest: ...".
+overlay() {
+  cat <<EOF
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: $NAMESPACE
+resources:
+  - ../k8s
+images:
+  - name: reflex-retro
+    newName: $REGISTRY/reflex-retro
+    $1
+configMapGenerator:
+  - name: reflex-retro
+    behavior: merge
+    literals:
+      - BOARD_BUCKET=$BOARD_BUCKET
+patches:
+  - target:
+      kind: ManagedCertificate
+      name: reflex-retro
+    patch: |-
+      - op: replace
+        path: /spec/domains/0
+        value: $APP_HOST
+  - target:
+      kind: Ingress
+      name: reflex-retro
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: $APP_HOST
+      - op: replace
+        path: /metadata/annotations/kubernetes.io~1ingress.global-static-ip-name
+        value: $STATIC_IP_NAME
+EOF
+}
+
+# Kustomize only takes bases by relative path, so the overlay goes beside them.
+work="$(mktemp -d "$ROOT/deploy/.overlay.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+commit="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
+
+if [[ $render_only -eq 1 ]]; then
+  overlay "newTag: $commit" > "$work/kustomization.yaml"
+  exec kubectl kustomize "$work"
+fi
+
+# Nix builds the working tree's tracked files, so the image only matches the
+# commit it is tagged with if they are unchanged.
+[[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]] \
+  || die "commit or stash your changes first; the image is tagged with the commit"
+command -v gcloud >/dev/null || die "gcloud is not installed"
+kubectl config get-contexts -o name | grep -qxF "$KUBE_CONTEXT" \
+  || die "no kubectl context $KUBE_CONTEXT"
+
+echo "Deploying $commit to $KUBE_CONTEXT, namespace $NAMESPACE, as https://$APP_HOST"
+if [[ $yes -eq 0 ]]; then
+  read -r -p "Continue? [y/N] " answer
+  [[ $answer == [yY]* ]] || exit 1
+fi
+
+echo "== Building"
+"$ROOT/scripts/build-image" --amd64
+
+echo "== Pushing $REGISTRY/reflex-retro:$commit"
+REGISTRY_TOKEN="$(gcloud auth print-access-token)"
+export REGISTRY_TOKEN
+# -e NAME passes the token from this environment, not on a command line.
+docker exec -e REGISTRY_TOKEN -e DEST="docker://$REGISTRY/reflex-retro:$commit" \
+  "$BUILD_CONTAINER" sh -c '
+    set -e
+    skopeo="$(nix-build /src -A pkgs.skopeo --no-out-link)/bin/skopeo"
+    # --insecure-policy: there is no /etc/containers/policy.json here, and
+    # the source is the local build.
+    "$skopeo" --insecure-policy copy --digestfile /tmp/image.digest \
+      --dest-creds "oauth2accesstoken:$REGISTRY_TOKEN" \
+      docker-archive:/tmp/image "$DEST"'
+digest="$(docker exec "$BUILD_CONTAINER" cat /tmp/image.digest)"
+[[ $digest == sha256:* ]] || die "unexpected image digest: $digest"
+
+echo "== Applying $REGISTRY/reflex-retro@$digest"
+# Pin the digest, so the pod runs exactly the image just built.
+overlay "digest: $digest" > "$work/kustomization.yaml"
+kubectl --context "$KUBE_CONTEXT" apply -k "$work"
+kubectl --context "$KUBE_CONTEXT" --namespace "$NAMESPACE" \
+  rollout status deployment/reflex-retro --timeout=5m
+echo "Deployed $commit: https://$APP_HOST"
