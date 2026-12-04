@@ -5,6 +5,7 @@
 {-# LANGUAGE LambdaCase #-}
 module Backend
   ( backend
+  , run
   ) where
 
 import           Common.Route
@@ -26,12 +27,15 @@ import qualified Network.WebSockets as WS
 import           Network.WebSockets.Snap (runWebSocketsSnap)
 import           Obelisk.Backend
 import           Obelisk.Route
+import           System.FilePath ((</>))
 
 import qualified Frontend
+import           Paths (dataDir)
 
 newtype ClientId =
   ClientId Int
-  deriving (Show, Eq, Enum, Ord)
+  deriving stock (Show, Eq, Ord)
+  deriving newtype Enum
 
 type BoardName = T.Text
 
@@ -45,6 +49,24 @@ data ServerState =
     }
 
 makeLenses ''ServerState
+
+-- | Serve the app. This is the entry point of the backend executable, so it
+-- is what @ob-run@ relinks and restarts on each change.
+run :: IO ()
+run = runBackendWith config backend Frontend.frontend
+  where
+    config = BackendConfig
+      { _backendConfig_runSnap = runSnapWithCommandLineArgs
+      , _backendConfig_staticAssets = StaticAssets
+          { _staticAssets_processed = dataDir </> "static.assets"
+          , _staticAssets_unprocessed = dataDir </> "static"
+          }
+      , _backendConfig_frontendGhcjsAssets = StaticAssets
+          { _staticAssets_processed = dataDir </> "frontend.jsexe.assets"
+          , _staticAssets_unprocessed = dataDir </> "frontend.jsexe"
+          }
+      , _backendConfig_ghcjsWidgets = defaultGhcjsWidgets
+      }
 
 backend :: Backend BackendRoute FrontendRoute
 backend = Backend
@@ -79,8 +101,6 @@ backend = Backend
               Just s -> pure (boardMap, s)
 
           runWebSocketsSnap $ websocketsServer stateMVar
-
-        _ -> pure ()
   , _backend_routeEncoder = fullRouteEncoder
   }
 
@@ -91,7 +111,9 @@ websocketsServer serverState pending = do
   let disconnect = modifyMVar_ serverState
                                (pure . (ssClients . at clientId .~ Nothing))
 
-  _ <- flip finally disconnect . forever
+  _ <- flip finally disconnect
+     . WS.withPingThread conn 30 (pure ())
+     . forever
      $ talkToClient serverState clientId conn
 
   pure ()
@@ -100,7 +122,6 @@ addClient :: MVar ServerState -> WS.PendingConnection -> IO (ClientId, WS.Connec
 addClient serverState pending = do
   modifyMVar serverState $ \s -> do
     conn <- WS.acceptRequest pending
-    WS.forkPingThread conn 30
 
     WS.sendTextData conn . Aeson.encode
                          . Frontend.mkReplaceEvent

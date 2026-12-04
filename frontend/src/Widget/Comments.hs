@@ -27,7 +27,7 @@ import           Widget.TextEntry (textEntry)
 newtype Model =
   Model
     { _csContent :: T.Text
-    } deriving (Show, Eq)
+    } deriving stock (Show, Eq)
 
 makeLenses ''Model
 Aeson.deriveJSON Aeson.defaultOptions ''Model

@@ -32,7 +32,7 @@ data Model =
   Model
     { _colTitle :: T.Text
     , _colCards :: M.Map Int Cards.Model
-    }
+    } deriving stock Eq
 
 makeLenses ''Model
 Aeson.deriveJSON Aeson.defaultOptions ''Model

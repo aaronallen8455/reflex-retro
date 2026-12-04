@@ -16,12 +16,10 @@ import           Reflex.Dom.Core
 import           Common.Route
 import qualified Widget.Main as Main
 
-connectWebSocket :: (JS.MonadJSM m, JS.MonadJSM (Performable m), HasJSContext m, PerformEvent t m, TriggerEvent t m, PostBuild t m)
+connectWebSocket :: (JS.MonadJSM m, JS.MonadJSM (Performable m), PerformEvent t m, TriggerEvent t m, PostBuild t m)
                  => Maybe T.Text -> T.Text -> Event t Main.Ev -> m (Event t Main.Ev)
 connectWebSocket mbBaseURI boardName outboundEvents = do
-  let encoder = either (error . show) id $ checkEncoder fullRouteEncoder
-
-      wsPath = fst . encode encoder
+  let wsPath = fst . encode checkedFullRouteEncoder
              $ FullRoute_Backend BackendRouteWebSocket :/ boardName
 
       mbUri = do

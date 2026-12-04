@@ -32,7 +32,7 @@ data ActionItemState =
   ActionItemState
     { _aiContent   :: T.Text
     , _aiCompleted :: Bool
-    } deriving (Show, Eq)
+    } deriving stock (Show, Eq)
 
 makeLenses ''ActionItemState
 Aeson.deriveJSON Aeson.defaultOptions ''ActionItemState
@@ -57,7 +57,8 @@ Aeson.deriveJSON Aeson.defaultOptions ''Ev
 newtype Model =
   Model
     { getActionItems :: M.Map Int ActionItemState
-    } deriving (Show, Eq, Aeson.FromJSON, Aeson.ToJSON, Semigroup, Monoid)
+    } deriving stock (Show, Eq)
+      deriving newtype (Aeson.FromJSON, Aeson.ToJSON, Semigroup, Monoid)
 
 instance ToMarkdown Model where
   toMarkdown (Model actionItemMap) =

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Called by obelisk's Setup.hs hook as `static/generate <output-path>`.
+# No asset build step: copy the raw files.
+set -euo pipefail
+
+output="${1:?Usage: static/generate <output-path>}"
+src="$(cd "$(dirname "$0")" && pwd)/src"
+
+rm -rf "$output"
+mkdir -p "$output"
+cp -R "$src/." "$output"

@@ -32,7 +32,7 @@ data Model =
     { _cardText     :: T.Text
     , _cardLikes    :: Int
     , _cardComments :: M.Map Int Comments.Model
-    } deriving (Show, Eq)
+    } deriving stock (Show, Eq)
 
 makeLenses ''Model
 Aeson.deriveJSON Aeson.defaultOptions ''Model

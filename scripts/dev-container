@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Run a command in the project's nix shell, inside a Linux container.
+#
+# Obelisk v2's nix builds support Linux only, so on macOS the dev shell lives
+# in a container (OrbStack or Docker Desktop). The container is long-lived and
+# its /nix store sits on a named volume, so builds are cached across runs.
+#
+#   scripts/dev-container                 # interactive nix shell
+#   scripts/dev-container ob-run          # dev server on http://localhost:8000
+#   scripts/dev-container cabal build all
+#   scripts/dev-container --stop          # stop and remove the container
+#                                         # (the nix store volume is kept)
+set -euo pipefail
+
+NAME=reflex-retro-dev
+VOLUME=reflex-retro-nix
+IMAGE=nixos/nix:latest
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+if [[ "${1:-}" == "--stop" ]]; then
+  docker rm -f "$NAME" >/dev/null
+  exit 0
+fi
+
+if [[ -z "$(docker ps -q --filter "name=^${NAME}$")" ]]; then
+  if [[ -n "$(docker ps -aq --filter "name=^${NAME}$")" ]]; then
+    docker start "$NAME" >/dev/null
+  else
+    docker run -d --name "$NAME" \
+      -v "$VOLUME":/nix -v "$ROOT":/src -w /src -p 8000:8000 \
+      "$IMAGE" sleep infinity >/dev/null
+    docker exec "$NAME" sh -c '
+      cat >> /etc/nix/nix.conf <<EOF
+substituters = https://cache.nixos.org https://nixcache.reflex-frp.org https://cache.iog.io
+trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= ryantrinkle.com-1:JJiAKaRv9mWgpVAz8dwewnZe0AzzEAzPkagE9SP5NWI= hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
+allow-import-from-derivation = true
+experimental-features = nix-command flakes
+max-jobs = 2
+cores = 4
+EOF
+      git config --global --add safe.directory "*"'
+  fi
+fi
+
+tty=()
+[[ -t 0 && -t 1 ]] && tty=(-it)
+
+if [[ $# -eq 0 ]]; then
+  exec docker exec ${tty[@]+"${tty[@]}"} "$NAME" nix-shell -A haskell-nix
+else
+  # Quote each argument for the shell nix-shell --run starts.
+  exec docker exec ${tty[@]+"${tty[@]}"} "$NAME" nix-shell -A haskell-nix --run "$(printf '%q ' "$@")"
+fi
