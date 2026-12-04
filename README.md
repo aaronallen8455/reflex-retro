@@ -32,7 +32,14 @@ Static assets live in `static/src` and are referenced with
 ### Building
 
     nix-build -A haskell-nix.serverExe.wasm        # server + assets
-    nix-build -A haskell-nix.containerImage.wasm   # OCI image (docker load < result)
+    nix-build -A image.wasm                        # OCI image (docker load < result)
+
+`image.wasm` is defined in `default.nix`: about 100 MB unpacked (28 MB
+compressed), against 400 MB for obelisk's `haskell-nix.containerImage.wasm`,
+which also bundles every glibc locale and GNU tar. It holds the server with
+a stripped binary and CA certificates, and sets `LANG=C.UTF-8`, which glibc
+provides without locale files. It has no shell or tar, so `kubectl exec` and
+`kubectl cp` don't work in it.
 
 The image runs `/app/backend --port=8000`.
 
