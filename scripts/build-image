@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Build the container image in the dev container and copy it out.
+#
+#   scripts/build-image            # for this machine's architecture
+#   scripts/build-image --amd64    # x86_64, e.g. for GKE on AMD nodes
+#
+# Writes image-<arch>.tar.gz in the project root; load it with
+# `docker load < image-<arch>.tar.gz`, or push it with skopeo.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ARGS=()
+if [[ "${1:-}" == "--amd64" ]]; then
+  ARGS=(--amd64)
+  shift
+fi
+
+out=$("$ROOT/scripts/dev-container" ${ARGS[@]+"${ARGS[@]}"} --no-shell \
+  sh -c 'nix-build -A image.wasm -o /tmp/image >&2 && uname -m')
+"$ROOT/scripts/dev-container" ${ARGS[@]+"${ARGS[@]}"} --no-shell \
+  cat /tmp/image > "$ROOT/image-$out.tar.gz"
+echo "$ROOT/image-$out.tar.gz"

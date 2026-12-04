@@ -34,6 +34,22 @@ Static assets live in `static/src` and are referenced with
     nix-build -A haskell-nix.serverExe.wasm        # server + assets
     nix-build -A image.wasm                        # OCI image (docker load < result)
 
+On macOS, `scripts/build-image` runs that build in the dev container and
+writes `image-<arch>.tar.gz` to the project root:
+
+    scripts/build-image            # arm64, for local use
+    scripts/build-image --amd64    # x86_64, for GKE's AMD nodes
+
+`--amd64` builds in a separate x86_64 container under Rosetta (install it with
+`softwareupdate --install-rosetta`, then `orb config set rosetta true` in
+OrbStack). On x86_64 the compilers and most libraries come from the
+reflex-frp binary cache, so a first build takes minutes; on arm64 nothing is
+cached and the first build compiles GHC, clang and the WASM GHC (hours, and
+over 16 GB of RAM for clang). Before bumping `deps/obelisk`, check that the
+new revision is cached: `scripts/dev-container --amd64 --no-shell nix-build
+-A image.wasm --dry-run` should list only this project's packages and a few
+libraries under "will be built".
+
 `image.wasm` is defined in `default.nix`: about 100 MB unpacked (28 MB
 compressed), against 400 MB for obelisk's `haskell-nix.containerImage.wasm`,
 which also bundles every glibc locale and GNU tar. It holds the server with
