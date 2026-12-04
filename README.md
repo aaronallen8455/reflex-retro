@@ -34,10 +34,47 @@ Static assets live in `static/src` and are referenced with
     nix-build -A haskell-nix.serverExe.wasm        # server + assets
     nix-build -A haskell-nix.containerImage.wasm   # OCI image (docker load < result)
 
-The image runs `/app/backend --port=8000` with `/app` as its working
-directory. Boards are saved as `saved-state-<board>.json` in that working
-directory, which also holds the binary and assets, so they do not survive a
-container restart yet.
+The image runs `/app/backend --port=8000`.
 
 The frontend connects its websocket to the host that served the page (`ws://`
 or `wss://` to match), so one image works behind any hostname or ingress.
+
+### Board storage
+
+Boards live in the backend's memory while in use and are saved every 60
+seconds, and on SIGTERM/SIGINT, to one of:
+
+| Environment | Store |
+|---|---|
+| `BOARD_BUCKET=<bucket>` | Google Cloud Storage, as `boards/<board>.json`, authenticated with the pod's Workload Identity |
+| `BOARD_BUCKET` + `STORAGE_EMULATOR_HOST=<host:port>` | A GCS emulator such as [fake-gcs-server](https://github.com/fsouza/fake-gcs-server), without credentials |
+| neither (default) | Files in `BOARD_DIR` (default: the working directory) |
+
+If a saved board can't be read, the connection fails instead of opening an
+empty board that would be saved over it.
+
+### Deploying to GKE Autopilot
+
+Board state is in memory, so run **exactly one replica**, and make sure the old
+pod has exited before the new one starts: `strategy: Recreate`. Kubernetes
+sends SIGTERM and waits 30 seconds (`terminationGracePeriodSeconds`), which is
+when the backend saves every changed board.
+
+One-time setup (replace the placeholders):
+
+    # Bucket, with boards deleted 90 days after their last save
+    gcloud storage buckets create gs://BUCKET --location=REGION --uniform-bucket-level-access
+    gcloud storage buckets update gs://BUCKET --lifecycle-file=deploy/gcs-lifecycle.json
+
+    # A Kubernetes service account for the pod, allowed to read and write
+    # objects in the bucket through Workload Identity (always on in Autopilot)
+    kubectl create serviceaccount reflex-retro --namespace NAMESPACE
+    gcloud storage buckets add-iam-policy-binding gs://BUCKET \
+      --role=roles/storage.objectUser \
+      --member=principal://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/PROJECT_ID.svc.id.goog/subject/ns/NAMESPACE/sa/reflex-retro
+
+Then in the Deployment's pod spec, set `serviceAccountName: reflex-retro` and
+the `BOARD_BUCKET` environment variable. Every save replaces the board's
+object, so the lifecycle rule deletes only boards untouched for 90 days; keep
+object versioning off, or old versions would be kept as well.
+

@@ -205,6 +205,7 @@ library
     cpp-options:      -DNOT_REPL
     exposed-modules:  Backend
                     , Paths
+                    , Storage
     other-modules:    Paths_backend
     build-depends:    base
                     , aeson
@@ -216,10 +217,15 @@ library
                     , file-embed
                     , filepath
                     , frontend
+                    , http-client
+                    , http-client-tls
+                    , http-types
                     , lens
                     , obelisk-backend
                     , obelisk-route
                     , text
+                    , time
+                    , unix
                     , websockets
                     , websockets-snap
     hs-source-dirs:   src

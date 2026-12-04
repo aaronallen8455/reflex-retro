@@ -9,28 +9,32 @@ module Backend
   ) where
 
 import           Common.Route
-import           Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
-import           Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar)
-import           Control.Exception (mask_)
+import           Control.Concurrent (ThreadId, forkIO, killThread, myThreadId, threadDelay, throwTo)
+import           Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar, withMVar)
+import           Control.Exception (SomeException, displayException, mask_, throwIO)
 import           Control.Lens
-import           Control.Monad (forever, join, when)
-import           Control.Monad.Catch (finally, try)
+import           Control.Monad (forever, when)
+import           Control.Monad.Catch (catch, finally, onException)
 import           Control.Monad.IO.Class (liftIO)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
-import           Data.Foldable (traverse_)
+import           Data.Foldable (for_, traverse_)
 import qualified Data.Map as M
-import           Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import qualified Network.WebSockets as WS
 import           Network.WebSockets.Snap (runWebSocketsSnap)
 import           Obelisk.Backend
 import           Obelisk.Route
+import           System.Exit (ExitCode (ExitSuccess))
 import           System.FilePath ((</>))
+import           System.IO (hPutStrLn, stderr)
+import           System.Posix.Signals (Handler (CatchOnce), installHandler, sigINT, sigTERM)
 
 import qualified Frontend
 import           Paths (dataDir)
+import           Storage (Store (..), StorageError (..))
+import qualified Storage
 
 newtype ClientId =
   ClientId Int
@@ -72,13 +76,30 @@ backend :: Backend BackendRoute FrontendRoute
 backend = Backend
   { _backend_run = \serve -> do
 
+      store <- Storage.storeFromEnv
+      logMsg $ "Saving boards to " <> T.unpack (storeDescription store)
+
       -- an MVar containing a map of state MVars for each board instance
       boardsMVar <- newMVar M.empty :: IO (MVar (M.Map T.Text (MVar ServerState)))
 
-      -- Save the frontend to disk every 60 secs
+      -- Only one save pass at a time: the timer's and the shutdown's.
+      saveLock <- newMVar ()
+      let saveAll = withMVar saveLock $ \() ->
+            saveBoards store =<< readMVar boardsMVar
+
+      -- Save boards that changed every 60 secs
       _ <- forkIO . forever $ do
         threadDelay 60000000
-        modifyMVar_ boardsMVar saveFrontend
+        saveAll
+
+      -- On SIGTERM (a pod being stopped) or SIGINT, save every changed board
+      -- before exiting. Kubernetes allows 30 seconds by default.
+      mainThread <- myThreadId
+      for_ [sigTERM, sigINT] $ \sig ->
+        installHandler sig (CatchOnce $ do
+          logMsg "Shutting down: saving boards"
+          saveAll
+          throwTo mainThread ExitSuccess) Nothing
 
       serve $ \case
         BackendRouteMissing :/ _ -> pure ()
@@ -86,12 +107,12 @@ backend = Backend
           stateMVar <- liftIO . modifyMVar boardsMVar $ \boardMap ->
             case M.lookup boardName boardMap of
               Nothing -> do
-                -- if the board doesn't exist, initialize a new state for it
-                mbLoaded <- loadSavedFrontend boardName
+                -- if the board isn't loaded, load it or start a new one
+                loaded <- loadBoard store boardName
                 s <- newMVar ServerState
                        { _ssClients         = M.empty
                        , _ssClientIdSeq     = ClientId 0
-                       , _ssFrontendState   = fromMaybe Frontend.initModel mbLoaded
+                       , _ssFrontendState   = loaded
                        , _ssPendingSave     = False
                        , _ssInactivityTimer = Nothing
                        }
@@ -170,27 +191,38 @@ broadcast serverState mbSenderId msg =
   let clients = maybe id M.delete mbSenderId $ _ssClients serverState
    in traverse_ (`WS.sendTextData` msg) clients
 
--- Use filesystem persistence to save the state of the frontend.
-saveFrontend :: M.Map BoardName (MVar ServerState) -> IO (M.Map BoardName (MVar ServerState))
-saveFrontend boardMap =
-  ifor boardMap $ \boardName stateMVar -> modifyMVar stateMVar $ \serverState ->
-    if _ssPendingSave serverState
-       then do
-         Aeson.encodeFile (savedBoardFileName boardName)
-           $ _ssFrontendState serverState
-         pure (serverState { _ssPendingSave = False }, stateMVar)
-       else pure (serverState, stateMVar)
+-- | Save every board that changed since its last save. The upload happens
+-- outside the board's lock, so clients are not held up by storage; a board
+-- whose save fails stays marked as changed and is retried on the next pass.
+saveBoards :: Store -> M.Map BoardName (MVar ServerState) -> IO ()
+saveBoards store boardMap =
+  ifor_ boardMap $ \boardName stateMVar -> do
+    pending <- modifyMVar stateMVar $ \s ->
+      pure ( s & ssPendingSave .~ False
+           , if _ssPendingSave s then Just (_ssFrontendState s) else Nothing )
+    for_ pending $ \model ->
+      storeSave store boardName (Aeson.encode model)
+        `catch` \(e :: SomeException) -> do
+          logMsg $ "Failed to save board " <> T.unpack boardName <> ": " <> displayException e
+          modifyMVar_ stateMVar (pure . (ssPendingSave .~ True))
 
--- Load a saved frontend. Emits nothing if there is no file or decoding fails.
-loadSavedFrontend :: BoardName -> IO (Maybe Frontend.Model)
-loadSavedFrontend boardName =
-  join . either (const Nothing) Just
-    <$> try @IO @IOError
-            (Aeson.decodeFileStrict $ savedBoardFileName boardName)
+-- | Load a saved board, or a new one if none is saved. Throws if the saved
+-- board can't be read, rather than starting an empty board that would be
+-- saved over it.
+loadBoard :: Store -> BoardName -> IO Frontend.Model
+loadBoard store boardName = do
+  saved <- storeLoad store boardName
+    `onException` logMsg ("Failed to load board " <> T.unpack boardName)
+  case Aeson.eitherDecode <$> saved of
+    Nothing -> pure Frontend.initModel
+    Just (Right model) -> pure model
+    Just (Left err) -> do
+      let msg = "Could not decode saved board " <> T.unpack boardName <> ": " <> err
+      logMsg msg
+      throwIO (StorageError msg)
 
-savedBoardFileName :: BoardName -> String
-savedBoardFileName boardName =
-  "saved-state-" <> T.unpack boardName <> ".json"
+logMsg :: String -> IO ()
+logMsg = hPutStrLn stderr
 
 -- Spawn a thread that will send the inactivity event to all of a board's clients
 -- after a timer expires. First kills the current inactivity timer if there is
