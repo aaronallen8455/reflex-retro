@@ -19,6 +19,7 @@ import           Common.Route
 import           Protocol
 import           WebSocket (connectWebSocket)
 import qualified Widget.Access as Access
+import qualified Widget.Theme as Theme
 import           Widget.Main as Main
 
 -- | Where a board page is: waiting for the server, refused, or open.
@@ -32,9 +33,12 @@ frontend :: Frontend (R FrontendRoute)
 frontend = Frontend
   { _frontend_head = do
       el "title" $ text "Reflex Retro"
+      Theme.headScript
       elAttr "link" ("href" =: static @"main.css" <> "type" =: "text/css" <> "rel" =: "stylesheet") blank
 
-  , _frontend_body = subRoute_ $ \case
+  , _frontend_body = do
+     Theme.themeButton
+     subRoute_ $ \case
         FrontendRouteRoot -> do
           el "h2" $ text "Welcome!"
           el "p" $ text "Open a board at /board/{boardName}. If you're allowed to create boards, opening one that doesn't exist yet creates it, with you as its owner."

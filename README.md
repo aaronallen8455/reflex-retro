@@ -35,6 +35,12 @@ before entering the shell.
 Static assets live in `static/src` and are referenced with
 `static @"main.css"`.
 
+Colors are CSS variables at the top of `main.css`, each a `light-dark()` pair.
+The page follows the OS's light or dark setting; the "Theme" button in the
+corner overrides it (System, Light, Dark), remembered in the browser's
+`localStorage`. A small script in the page head (`Widget.Theme`) applies the
+saved choice before the page is drawn.
+
 ### Building
 
     nix-build -A haskell-nix.serverExe.wasm        # server + assets

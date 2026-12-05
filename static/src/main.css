@@ -1,6 +1,45 @@
 @import url("https://fonts.googleapis.com/css?family=Montserrat&display=swap");
 
+/* Colors. light-dark() picks by color-scheme: the OS setting by default, or
+   the choice from the theme button, which sets data-theme on <html>. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(white, #1b1d21);
+  --raised: light-dark(white, #2a2e35);
+  --text: light-dark(black, #e4e6ea);
+  --muted: light-dark(#555, #a3a9b1);
+  --disabled: light-dark(grey, #737a84);
+  --input-bg: light-dark(white, #262a30);
+  --input-border: light-dark(#bbb, #4c525b);
+  --columns-bg: light-dark(#ececec, #24272c);
+  --column-1: light-dark(#99eaa4, #2e5636);
+  --column-2: light-dark(#fba2a2, #663235);
+  --column-3: light-dark(#99ead8, #26564d);
+  --card: light-dark(#f9f5e4, #38362d);
+  --comment: light-dark(#f7e9b7, #4a4431);
+  --comment-border: light-dark(#ead3a3, #5f563b);
+  --action-items: light-dark(#c0c8d0, #39414b);
+  --action-item: light-dark(#eaeaea, #2a2f36);
+  --up-votes: light-dark(#ff7e0dde, #ffa24f);
+  --faint: light-dark(#0000001c, #ffffff30);
+  --faint-hover: light-dark(#0000003e, #ffffff60);
+  --shadow: light-dark(#555555, #000000);
+  --overlay: light-dark(#0000003e, #00000099);
+  --toast-bg: light-dark(black, #e4e6ea);
+  --toast-text: light-dark(azure, #1b1d21);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
 body {
+  background-color: var(--bg);
+  color: var(--text);
   border: 0;
   font-family: "Montserrat", sans-serif;
   font-size: 14px;
@@ -17,8 +56,10 @@ button:focus {
 }
 
 input {
+  background-color: var(--input-bg);
+  color: var(--text);
   border-radius: 4px;
-  border: 1px solid #bbb;
+  border: 1px solid var(--input-border);
   outline: none;
 }
 
@@ -31,7 +72,7 @@ input[type="checkbox"] {
 
 .columns {
   align-items: flex-start;
-  background-color: #ececec;
+  background-color: var(--columns-bg);
   border-radius: 5px;
   -moz-box-sizing: border-box;
   -webkit-box-sizing: border-box;
@@ -45,7 +86,7 @@ input[type="checkbox"] {
 
 .columns .column {
   align-items: center;
-  background: #99eaa4;
+  background: var(--column-1);
   box-sizing: border-box;
   -moz-box-sizing: border-box;
   -webkit-box-sizing: border-box;
@@ -66,11 +107,11 @@ input[type="checkbox"] {
 }
 
 .columns .column:nth-child(3n + 2) {
-  background: #fba2a2;
+  background: var(--column-2);
 }
 
 .columns .column:nth-child(3n + 3) {
-  background: #99ead8;
+  background: var(--column-3);
 }
 
 .col-action-wrapper {
@@ -98,7 +139,7 @@ input[type="checkbox"] {
 }
 
 .card {
-  background-color: #f9f5e4;
+  background-color: var(--card);
   border-radius: 5px;
   box-sizing: border-box;
   -moz-box-sizing: border-box;
@@ -114,7 +155,7 @@ input[type="checkbox"] {
 }
 
 .up-votes {
-  color: #ff7e0dde;
+  color: var(--up-votes);
   font-weight: bold;
   padding-right: 5px;
 }
@@ -128,8 +169,8 @@ input[type="checkbox"] {
 }
 
 .comments .comment {
-  background-color: #f7e9b7;
-  border: 1px solid #ead3a3;
+  background-color: var(--comment);
+  border: 1px solid var(--comment-border);
   border-radius: 5px;
   padding: 5px;
   margin-top: 5px;
@@ -146,7 +187,7 @@ input[type="checkbox"] {
 
 .action-items {
   position: relative;
-  background-color: #c0c8d0;
+  background-color: var(--action-items);
   border-radius: 5px;
   margin: 10px 0 10px 0;
   padding: 10px;
@@ -154,7 +195,7 @@ input[type="checkbox"] {
 
 .action-items .action-item {
   align-items: center;
-  background-color: #eaeaea;
+  background-color: var(--action-item);
   border-radius: 5px;
   display: flex;
   height: 38px;
@@ -196,8 +237,8 @@ input[type="checkbox"] {
 .delete-button {
   background-color: transparent;
   border-radius: 15px;
-  border: solid 1px #0000001c;
-  color: #0000001c;
+  border: solid 1px var(--faint);
+  color: var(--faint);
   font-weight: bold;
   font-size: 1em;
   height: 20px;
@@ -210,8 +251,8 @@ input[type="checkbox"] {
 }
 
 .delete-button:hover {
-  border: solid 2px #0000003e;
-  color: #0000003e;
+  border: solid 2px var(--faint-hover);
+  color: var(--faint-hover);
 }
 
 .markdown-output {
@@ -221,16 +262,16 @@ input[type="checkbox"] {
 
 .fancy-button {
   background-color: transparent;
-  color: black;
+  color: var(--text);
   padding: 5px 10px;
   border-radius: 15px;
-  border: solid 2px black;
+  border: solid 2px var(--text);
   font-weight: bold;
 }
 
 .fancy-button:disabled {
-  color: grey;
-  border: solid 2px grey;
+  color: var(--disabled);
+  border: solid 2px var(--disabled);
   cursor: default;
 }
 
@@ -246,14 +287,14 @@ div.add-column-wrapper {
 
 .modal {
   position: fixed;
-  background-color: white;
+  background-color: var(--raised);
   padding: 10px;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
   z-index: 4;
   border-radius: 4px;
-  box-shadow: 5px 5px 10px #555555;
+  box-shadow: 5px 5px 10px var(--shadow);
 }
 
 .modal-overlay {
@@ -263,7 +304,7 @@ div.add-column-wrapper {
   left: 0;
   width: 100%;
   height: 100%;
-  background-color: #0000003e;
+  background-color: var(--overlay);
 }
 
 .modal-button-wrapper {
@@ -285,8 +326,8 @@ div.add-column-wrapper {
 .toast {
   position: fixed;
   top: 100%;
-  background-color: black;
-  color: azure;
+  background-color: var(--toast-bg);
+  color: var(--toast-text);
   padding: 20px;
   border-radius: 5px 5px 0 0;
   font-size: 1.2em;
@@ -316,16 +357,16 @@ div.add-column-wrapper {
 }
 
 .access-bar .owner {
-  color: #555;
+  color: var(--muted);
 }
 
 .share-panel {
   flex-basis: 100%;
   max-width: 440px;
   padding: 10px 15px;
-  border: solid 2px black;
+  border: solid 2px var(--text);
   border-radius: 15px;
-  background-color: white;
+  background-color: var(--bg);
 }
 
 .share-panel ul {
@@ -351,4 +392,14 @@ div.add-column-wrapper {
 
 .access-denied {
   max-width: 600px;
+}
+
+/* Cycles the color theme: System, Light, Dark. */
+.theme-button {
+  position: fixed;
+  right: 10px;
+  bottom: 10px;
+  z-index: 1;
+  background-color: var(--bg);
+  font-size: 12px;
 }

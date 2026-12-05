@@ -192,6 +192,7 @@ library
                       Widget.Main
                       Widget.SimpleButton
                       Widget.TextEntry
+                      Widget.Theme
     build-depends:    base
                     , aeson
                     , common
