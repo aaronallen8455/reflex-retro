@@ -5,6 +5,7 @@
 #   scripts/deploy            # build, push, apply, wait for the rollout
 #   scripts/deploy -y         # the same, without asking first
 #   scripts/deploy --render   # only print the manifests it would apply
+#   scripts/deploy --audience # print the IAP_AUDIENCE value for config.env
 #
 # Settings come from deploy/config.env (or the file in $DEPLOY_CONFIG).
 # Needs kubectl with a context for the cluster, gcloud logged in as an
@@ -21,24 +22,51 @@ BUILD_CONTAINER=reflex-retro-amd64
 die() { echo "deploy: $*" >&2; exit 1; }
 
 render_only=0
+audience_only=0
 yes=0
 for arg in "$@"; do
   case "$arg" in
     --render) render_only=1 ;;
+    --audience) audience_only=1 ;;
     -y|--yes) yes=1 ;;
-    *) die "unknown argument: $arg (expected --render or -y)" ;;
+    *) die "unknown argument: $arg (expected --render, --audience or -y)" ;;
   esac
 done
 
 [[ -f $CONFIG ]] || die "no settings file at $CONFIG"
 # shellcheck source=/dev/null
 source "$CONFIG"
-for var in KUBE_CONTEXT NAMESPACE REGISTRY BOARD_BUCKET APP_HOST STATIC_IP_NAME; do
+for var in KUBE_CONTEXT NAMESPACE REGISTRY BOARD_BUCKET APP_HOST STATIC_IP_NAME BOARD_CREATORS; do
   val="${!var:-}"
   [[ -n $val && $val != *CHANGE-ME* ]] || die "set $var in $CONFIG"
   # These go into YAML unquoted.
-  [[ $val =~ ^[A-Za-z0-9._/:-]+$ ]] || die "$var has unexpected characters: $val"
+  [[ $val =~ ^[A-Za-z0-9._/:@,+-]+$ ]] || die "$var has unexpected characters: $val"
 done
+IAP_AUDIENCE="${IAP_AUDIENCE:-}"
+[[ -z $IAP_AUDIENCE || $IAP_AUDIENCE =~ ^/projects/[0-9]+/global/backendServices/[0-9]+$ ]] \
+  || die "IAP_AUDIENCE should look like /projects/PROJECT_NUMBER/global/backendServices/SERVICE_ID"
+
+# The project, from REGION-docker.pkg.dev/PROJECT_ID/REPOSITORY.
+project_id="$(cut -d/ -f2 <<<"$REGISTRY")"
+
+# Print IAP's JWT audience for the Ingress's backend service.
+print_audience() {
+  local backends service number id
+  backends="$(kubectl --context "$KUBE_CONTEXT" --namespace "$NAMESPACE" get ingress reflex-retro \
+    -o jsonpath='{.metadata.annotations.ingress\.kubernetes\.io/backends}')"
+  # {"k8s1-...-reflex-retro-80-...":"HEALTHY"}: the one backend service.
+  service="$(sed -E 's/^\{"([^"]+)".*/\1/' <<<"$backends")"
+  [[ -n $backends && $service != "$backends" ]] \
+    || die "the load balancer isn't set up yet (no backends on the Ingress); try again in a few minutes"
+  number="$(gcloud projects describe "$project_id" --format='value(projectNumber)')"
+  id="$(gcloud compute backend-services describe "$service" --project "$project_id" --global --format='value(id)')"
+  echo "/projects/$number/global/backendServices/$id"
+}
+
+if [[ $audience_only -eq 1 ]]; then
+  print_audience
+  exit 0
+fi
 
 # Print a kustomization that applies deploy/k8s with these settings. $1 is
 # the image's reference: "newTag: ..." or "digest: ...".
@@ -58,6 +86,8 @@ configMapGenerator:
     behavior: merge
     literals:
       - BOARD_BUCKET=$BOARD_BUCKET
+      - BOARD_CREATORS=$BOARD_CREATORS
+      - IAP_AUDIENCE=$IAP_AUDIENCE
 patches:
   - target:
       kind: ManagedCertificate
@@ -130,3 +160,9 @@ kubectl --context "$KUBE_CONTEXT" apply -k "$work"
 kubectl --context "$KUBE_CONTEXT" --namespace "$NAMESPACE" \
   rollout status deployment/reflex-retro --timeout=5m
 echo "Deployed $commit: https://$APP_HOST"
+if [[ -z $IAP_AUDIENCE ]]; then
+  echo
+  echo "IAP_AUDIENCE is not set, so the app refuses every board. Once the load"
+  echo "balancer is up (a few minutes), run scripts/deploy --audience, set"
+  echo "IAP_AUDIENCE in $CONFIG to what it prints, and deploy again."
+fi

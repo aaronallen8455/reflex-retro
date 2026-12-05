@@ -22,6 +22,12 @@ Obelisk v2's nix builds support Linux only. On macOS, use the dev container
 
 On Linux, use the nix shell directly: `nix-shell -A haskell-nix`, then `ob-run`.
 
+In development everyone is signed in as `dev@example.com` (set
+`AUTH_DEV_USER` to change it) and anyone can create boards (set
+`BOARD_CREATORS` to restrict it); see [Sign-in and board
+access](#sign-in-and-board-access). Running the image locally needs
+`-e AUTH_DEV_USER=you@example.com`, or every board is refused.
+
 `ob-run` rebuilds and restarts on each change to a `.hs`, `.cabal` or
 `.project` file. Nix only sees files that git tracks, so `git add` new files
 before entering the shell.
@@ -73,8 +79,40 @@ seconds, and on SIGTERM/SIGINT, to one of:
 | `BOARD_BUCKET` + `STORAGE_EMULATOR_HOST=<host:port>` | A GCS emulator such as [fake-gcs-server](https://github.com/fsouza/fake-gcs-server), without credentials |
 | neither (default) | Files in `BOARD_DIR` (default: the working directory) |
 
+Each saved board holds its access list with it (`{"access": ..., "board":
+...}`), so the two are written, and expire, together.
+
 If a saved board can't be read, the connection fails instead of opening an
 empty board that would be saved over it.
+
+### Sign-in and board access
+
+In production the app runs behind Google's Identity-Aware Proxy (IAP):
+visitors sign in with their Google account, and only accounts in the
+organization that hold the IAP-secured Web App User role get through. IAP
+signs every request it forwards with a JWT, which the backend verifies (ES256
+with Google's published keys, the issuer, and the audience) before trusting
+the email address in it.
+
+Within the app:
+
+- Only the people in `BOARD_CREATORS` can create boards. Opening a board that
+  doesn't exist creates it, with the creator as its owner.
+- A board's owner shares it, from the "Sharing" panel, with particular people
+  by email, or with everyone in the organization. Everyone with access can
+  edit; only the owner can change who has access. Removing someone closes
+  their open connection.
+- Access is checked when the board's websocket connects, before any board
+  data is sent. The websocket only accepts connections from the app's own
+  pages (its `Origin` must match its `Host`), so another site can't open one
+  with a visitor's sign-in.
+
+| Environment | Meaning |
+|---|---|
+| `IAP_AUDIENCE=/projects/N/global/backendServices/ID` | Production: verify IAP's JWT for this backend service |
+| `AUTH_DEV_USER=<email>` | Development: everyone is this user, unless an `X-Dev-User` header names another. Refused with a real Cloud Storage bucket |
+| neither | Nobody is signed in, and every board is refused |
+| `BOARD_CREATORS=<email>,<email>` | Who may create boards. Unset: nobody, or everyone with `AUTH_DEV_USER` |
 
 ### Deploying to GKE
 
@@ -100,9 +138,9 @@ The manifests (`deploy/k8s`):
 - a ServiceAccount, `reflex-retro`, for Workload Identity;
 - a Service, and an Ingress (an external HTTPS load balancer) on a reserved
   static IP, with a Google-managed certificate and an http-to-https redirect;
-- a BackendConfig that raises the load balancer's timeout from 30 seconds to
-  an hour, which for websockets is how long a connection stays open. The
-  frontend reconnects when one closes.
+- a BackendConfig that turns on IAP, and raises the load balancer's timeout
+  from 30 seconds to an hour, which for websockets is how long a connection
+  stays open. The frontend reconnects when one closes.
 
 Settings are in `deploy/config.env`: replace each `CHANGE-ME`.
 
@@ -131,6 +169,25 @@ Replace `PROJECT_ID`, `PROJECT_NUMBER`, `REGION`, `REPOSITORY`, `BUCKET`,
     # kubectl access (needs gke-gcloud-auth-plugin), and the namespace
     gcloud container clusters get-credentials CLUSTER --region REGION
     kubectl create namespace NAMESPACE
+
+    # IAP, and who may get through it: here, everyone in the organization's
+    # domain (or use group:GROUP@DOMAIN, or user:EMAIL). Granted on the
+    # project, this covers every IAP-protected app in it.
+    gcloud services enable iap.googleapis.com
+    gcloud iap web add-iam-policy-binding \
+      --member=domain:DOMAIN --role=roles/iap.httpsResourceAccessor
+
+The first deploy needs one more step. The app checks that IAP's JWT is meant
+for its own load balancer, by its backend service's ID, which exists only
+once the Ingress has created the load balancer. So deploy once with
+`IAP_AUDIENCE` empty (every board is refused until it's set), wait a few
+minutes, then:
+
+    scripts/deploy --audience     # prints /projects/N/global/backendServices/ID
+
+Put that in `IAP_AUDIENCE` in `deploy/config.env` and deploy again. It stays
+the same across later deploys, unless the Ingress or Service is deleted and
+recreated.
 
 Workload Identity is always on in Autopilot. On a Standard cluster, enable it
 on the cluster and on the node pool, or the pod can't reach the bucket.

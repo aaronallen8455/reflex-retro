@@ -13,26 +13,34 @@ import           Control.Concurrent (ThreadId, forkIO, killThread, myThreadId, t
 import           Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar, withMVar)
 import           Control.Exception (SomeException, displayException, mask_, throwIO)
 import           Control.Lens
-import           Control.Monad (forever, when)
+import           Control.Monad (forever, void, when)
 import           Control.Monad.Catch (catch, finally, onException)
 import           Control.Monad.IO.Class (liftIO)
+import           Data.Aeson ((.:))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Lazy as BSL
+import qualified Data.CaseInsensitive as CI
 import           Data.Foldable (for_, traverse_)
 import qualified Data.Map as M
+import           Data.Maybe (mapMaybe)
+import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Network.WebSockets as WS
 import           Network.WebSockets.Snap (runWebSocketsSnap)
 import           Obelisk.Backend
 import           Obelisk.Route
+import qualified Snap.Core as Snap
 import           System.Exit (ExitCode (ExitSuccess))
 import           System.FilePath ((</>))
 import           System.IO (hPutStrLn, stderr)
 import           System.Posix.Signals (Handler (CatchOnce), installHandler, sigINT, sigTERM)
+import           System.Timeout (timeout)
 
+import           Auth (Auth (..))
+import qualified Auth
 import qualified Frontend
 import           Paths (dataDir)
+import           Protocol
 import           Storage (Store (..), StorageError (..))
 import qualified Storage
 
@@ -43,16 +51,32 @@ newtype ClientId =
 
 type BoardName = T.Text
 
+data Client = Client
+  { clientUser :: T.Text
+  , clientConn :: WS.Connection
+  }
+
 data ServerState =
   ServerState
-    { _ssClients         :: M.Map ClientId WS.Connection
+    { _ssClients         :: M.Map ClientId Client
     , _ssClientIdSeq     :: ClientId
     , _ssFrontendState   :: Frontend.Model
+    , _ssAccess          :: Access
     , _ssPendingSave     :: Bool
     , _ssInactivityTimer :: Maybe ThreadId
     }
 
 makeLenses ''ServerState
+
+-- | A board as saved: its access with it, so that both are written, and
+-- expire, together.
+data SavedBoard = SavedBoard Access Frontend.Model
+
+instance Aeson.ToJSON SavedBoard where
+  toJSON (SavedBoard access model) = Aeson.object ["access" Aeson..= access, "board" Aeson..= model]
+
+instance Aeson.FromJSON SavedBoard where
+  parseJSON = Aeson.withObject "board" $ \o -> SavedBoard <$> o .: "access" <*> o .: "board"
 
 -- | Serve the app. This is the entry point of the backend executable, so it
 -- is what @ob-run@ relinks and restarts on each change.
@@ -78,6 +102,8 @@ backend = Backend
 
       store <- Storage.storeFromEnv
       logMsg $ "Saving boards to " <> T.unpack (storeDescription store)
+      auth <- Auth.authFromEnv
+      logMsg $ "Sign-in: " <> T.unpack (authDescription auth)
 
       -- an MVar containing a map of state MVars for each board instance
       boardsMVar <- newMVar M.empty :: IO (MVar (M.Map T.Text (MVar ServerState)))
@@ -104,92 +130,158 @@ backend = Backend
       serve $ \case
         BackendRouteMissing :/ _ -> pure ()
         BackendRouteWebSocket :/ boardName -> do
-          stateMVar <- liftIO . modifyMVar boardsMVar $ \boardMap ->
-            case M.lookup boardName boardMap of
-              Nothing -> do
-                -- if the board isn't loaded, load it or start a new one
-                loaded <- loadBoard store boardName
-                s <- newMVar ServerState
-                       { _ssClients         = M.empty
-                       , _ssClientIdSeq     = ClientId 0
-                       , _ssFrontendState   = loaded
-                       , _ssPendingSave     = False
-                       , _ssInactivityTimer = Nothing
-                       }
-
-                pure (M.insert boardName s boardMap, s)
-
-              Just s -> pure (boardMap, s)
-
-          runWebSocketsSnap $ websocketsServer stateMVar
+          request <- Snap.getRequest
+          let header name = Snap.getHeader (CI.mk name) request
+          -- A browser sends its cookies, IAP's included, with a websocket
+          -- request from any site; only accept the app's own pages.
+          if not (sameOrigin (header "Origin") (header "Host"))
+            then do
+              Snap.modifyResponse (Snap.setResponseStatus 403 "Forbidden")
+              Snap.writeBS "Cross-origin websocket refused"
+            else do
+              user <- liftIO (authenticate auth header)
+              runWebSocketsSnap $ \pending -> do
+                conn <- WS.acceptRequest pending
+                case user of
+                  Left reason -> do
+                    logMsg $ "Refused board " <> T.unpack boardName <> ": " <> reason
+                    deny conn NotSignedIn
+                  Right email ->
+                    openBoard store auth boardsMVar boardName email conn
   , _backend_routeEncoder = fullRouteEncoder
   }
 
-websocketsServer :: MVar ServerState -> WS.ServerApp
-websocketsServer serverState pending = do
-  (clientId, conn) <- addClient serverState pending
+-- | Whether a request's Origin header, if any, names the host it was sent to.
+sameOrigin :: Maybe BS.ByteString -> Maybe BS.ByteString -> Bool
+sameOrigin Nothing _ = True -- not from a browser
+sameOrigin (Just origin) host =
+  Just (CI.mk (dropScheme origin)) == fmap CI.mk host
+  where
+    dropScheme o = maybe o (BS.drop 3 . snd) $
+      let (scheme, rest) = BS.breakSubstring "://" o
+       in if BS.null rest then Nothing else Just (scheme, rest)
 
-  let disconnect = modifyMVar_ serverState
-                               (pure . (ssClients . at clientId .~ Nothing))
+-- | Connect a signed-in user to a board: load it, or create it if they may,
+-- then check that they can open it.
+openBoard :: Store -> Auth -> MVar (M.Map BoardName (MVar ServerState)) -> BoardName -> T.Text -> WS.Connection -> IO ()
+openBoard store auth boardsMVar boardName email conn = do
+  found <- modifyMVar boardsMVar $ \boardMap ->
+    case M.lookup boardName boardMap of
+      Just s -> pure (boardMap, Just s)
+      Nothing -> do
+        loaded <- loadBoard store boardName
+        let newState access model pending = newMVar ServerState
+              { _ssClients         = M.empty
+              , _ssClientIdSeq     = ClientId 0
+              , _ssFrontendState   = model
+              , _ssAccess          = access
+              , _ssPendingSave     = pending
+              , _ssInactivityTimer = Nothing
+              }
+        case loaded of
+          Just (SavedBoard access model) -> do
+            s <- newState access model False
+            pure (M.insert boardName s boardMap, Just s)
+          Nothing
+            | authCanCreate auth email -> do
+                logMsg $ "Board " <> T.unpack boardName <> " created by " <> T.unpack email
+                -- Saved on the next pass, so its owner is recorded even if
+                -- nothing on it changes.
+                s <- newState (Access email S.empty False) Frontend.initModel True
+                pure (M.insert boardName s boardMap, Just s)
+            | otherwise -> pure (boardMap, Nothing)
 
-  _ <- flip finally disconnect
-     . WS.withPingThread conn 30 (pure ())
-     . forever
-     $ talkToClient serverState clientId conn
+  case found of
+    Nothing -> deny conn NoSuchBoard
+    Just stateMVar -> do
+      joined <- modifyMVar stateMVar $ \s ->
+        if canOpen email (_ssAccess s)
+          then do
+            send conn (AccessInfo email (_ssAccess s))
+            send conn (BoardEvent (Frontend.mkReplaceEvent (_ssFrontendState s)))
+            let clientId = _ssClientIdSeq s
+            pure ( s & ssClientIdSeq %~ succ
+                     & ssClients . at clientId ?~ Client email conn
+                 , Right clientId )
+          else pure (s, Left (accessOwner (_ssAccess s)))
+      case joined of
+        Left owner -> deny conn (NoAccess owner)
+        Right clientId -> do
+          let disconnect = modifyMVar_ stateMVar
+                                       (pure . (ssClients . at clientId .~ Nothing))
+          flip finally disconnect
+            . WS.withPingThread conn 30 (pure ())
+            . forever
+            $ talkToClient stateMVar clientId email conn
 
-  pure ()
+send :: WS.Connection -> ServerMsg -> IO ()
+send conn = WS.sendTextData conn . Aeson.encode
 
-addClient :: MVar ServerState -> WS.PendingConnection -> IO (ClientId, WS.Connection)
-addClient serverState pending = do
-  modifyMVar serverState $ \s -> do
-    conn <- WS.acceptRequest pending
+-- | Tell the client why, and close the connection.
+deny :: WS.Connection -> Denied -> IO ()
+deny conn denied = do
+  send conn (AccessDenied denied)
+  WS.sendClose conn ("access denied" :: T.Text)
+  -- Wait for the client to acknowledge the close.
+  void . timeout 5000000 $
+    forever (WS.receiveDataMessage conn)
+      `catch` \(_ :: WS.ConnectionException) -> pure ()
 
-    WS.sendTextData conn . Aeson.encode
-                         . Frontend.mkReplaceEvent
-                         $ _ssFrontendState s
-
-    let clientId = _ssClientIdSeq s
-
-    pure ( s & ssClientIdSeq %~ succ
-             & ssClients . at clientId ?~ conn
-         , (clientId, conn)
-         )
-
-talkToClient :: MVar ServerState -> ClientId -> WS.Connection -> IO ()
-talkToClient serverState clientId conn = do
-  -- forward received messages to the other clients
+talkToClient :: MVar ServerState -> ClientId -> T.Text -> WS.Connection -> IO ()
+talkToClient serverState clientId email conn = do
   msg <- WS.receiveData conn
 
-  -- apply the event to the server's frontend model
   case Aeson.decodeStrict msg of
-    Just ev -> modifyMVar_ serverState $ \s -> do
+    Just (ClientBoardEvent ev) -> modifyMVar_ serverState $ \s -> do
+      -- apply the event to the server's frontend model
       let (newFrontend, newState) =
             s & ssPendingSave .~ True
               & ssFrontendState <%~ Frontend.applyEvent ev
 
       -- send full sync to client on key events
       when (Frontend.isKeyEvent ev) $
-         WS.sendTextData
-           conn
-           (Aeson.encode $ Frontend.mkReplaceEvent newFrontend)
+        send conn (BoardEvent (Frontend.mkReplaceEvent newFrontend))
 
       newState' <-
         if Frontend.isActivityEvent ev
          then setInactivityTimer newState serverState
          else pure newState
 
-      -- send message to other clients
-      broadcast newState' (Just clientId) msg
+      -- forward the event to the other clients
+      broadcast newState' (Just clientId) (BoardEvent ev)
 
       pure newState'
+
+    Just (SetAccess members orgWide) -> modifyMVar_ serverState $ \s -> do
+      let owner = accessOwner (_ssAccess s)
+          access = Access
+            { accessOwner = owner
+            , accessMembers = S.delete owner . S.fromList . mapMaybe normalizeEmail $ S.toList members
+            , accessOrgWide = orgWide
+            }
+      if email /= owner
+        then do
+          logMsg $ "Ignored an access change from " <> T.unpack email <> ", who isn't the owner"
+          pure s
+        else do
+          -- Update everyone still allowed in; close the others' connections.
+          let (staying, leaving) = M.partition ((`canOpen` access) . clientUser) (_ssClients s)
+          for_ staying $ \c -> send (clientConn c) (AccessInfo (clientUser c) access)
+          for_ leaving $ \c -> do
+            send (clientConn c) (AccessDenied (NoAccess owner))
+            WS.sendClose (clientConn c) ("access removed" :: T.Text)
+          pure $ s & ssAccess .~ access
+                   & ssClients .~ staying
+                   & ssPendingSave .~ True
 
     Nothing -> pure ()
 
 -- Send a message to all clients, excluding the sender if applicable
-broadcast :: ServerState -> Maybe ClientId -> BS.ByteString -> IO ()
+broadcast :: ServerState -> Maybe ClientId -> ServerMsg -> IO ()
 broadcast serverState mbSenderId msg =
   let clients = maybe id M.delete mbSenderId $ _ssClients serverState
-   in traverse_ (`WS.sendTextData` msg) clients
+      bytes = Aeson.encode msg
+   in traverse_ ((`WS.sendTextData` bytes) . clientConn) clients
 
 -- | Save every board that changed since its last save. The upload happens
 -- outside the board's lock, so clients are not held up by storage; a board
@@ -199,23 +291,25 @@ saveBoards store boardMap =
   ifor_ boardMap $ \boardName stateMVar -> do
     pending <- modifyMVar stateMVar $ \s ->
       pure ( s & ssPendingSave .~ False
-           , if _ssPendingSave s then Just (_ssFrontendState s) else Nothing )
-    for_ pending $ \model ->
-      storeSave store boardName (Aeson.encode model)
+           , if _ssPendingSave s
+               then Just (SavedBoard (_ssAccess s) (_ssFrontendState s))
+               else Nothing )
+    for_ pending $ \saved ->
+      storeSave store boardName (Aeson.encode saved)
         `catch` \(e :: SomeException) -> do
           logMsg $ "Failed to save board " <> T.unpack boardName <> ": " <> displayException e
           modifyMVar_ stateMVar (pure . (ssPendingSave .~ True))
 
--- | Load a saved board, or a new one if none is saved. Throws if the saved
--- board can't be read, rather than starting an empty board that would be
--- saved over it.
-loadBoard :: Store -> BoardName -> IO Frontend.Model
+-- | Load a saved board, or 'Nothing' if none is saved. Throws if the saved
+-- board can't be read, rather than treating it as missing, which would let
+-- it be created again and saved over.
+loadBoard :: Store -> BoardName -> IO (Maybe SavedBoard)
 loadBoard store boardName = do
   saved <- storeLoad store boardName
     `onException` logMsg ("Failed to load board " <> T.unpack boardName)
   case Aeson.eitherDecode <$> saved of
-    Nothing -> pure Frontend.initModel
-    Just (Right model) -> pure model
+    Nothing -> pure Nothing
+    Just (Right board) -> pure (Just board)
     Just (Left err) -> do
       let msg = "Could not decode saved board " <> T.unpack boardName <> ": " <> err
       logMsg msg
@@ -236,10 +330,8 @@ setInactivityTimer currentState stateMVar = do
     let inactivityEv = Frontend.mkInactivityEvent
 
     mask_ . modifyMVar_ stateMVar $ \s -> do
-      broadcast s Nothing . BSL.toStrict
-        $ Aeson.encode inactivityEv
+      broadcast s Nothing (BoardEvent inactivityEv)
       pure $ s & ssFrontendState %~ Frontend.applyEvent inactivityEv
                & ssInactivityTimer .~ Nothing
 
   pure $ currentState & ssInactivityTimer ?~ tid
-

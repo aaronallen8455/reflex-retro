@@ -16,8 +16,17 @@ import           Obelisk.Generated.Static
 import           Reflex.Dom.Core
 
 import           Common.Route
+import           Protocol
 import           WebSocket (connectWebSocket)
+import qualified Widget.Access as Access
 import           Widget.Main as Main
+
+-- | Where a board page is: waiting for the server, refused, or open.
+data Status
+  = Connecting
+  | Blocked Denied
+  | Open
+  deriving stock Eq
 
 frontend :: Frontend (R FrontendRoute)
 frontend = Frontend
@@ -28,22 +37,42 @@ frontend = Frontend
   , _frontend_body = subRoute_ $ \case
         FrontendRouteRoot -> do
           el "h2" $ text "Welcome!"
-          el "p" $ text "Use the /board/{boardName} path to access an existing retro board or to start a new one."
+          el "p" $ text "Open a board at /board/{boardName}. If you're allowed to create boards, opening one that doesn't exist yet creates it, with you as its owner."
 
         FrontendRouteBoard -> do
           boardName <- sample . current =<< askRoute
 
           _ <- prerender (text "Loading...") $ mdo
 
-            wsEvents <- connectWebSocket boardName mainEvents
+            serverMsgs <- connectWebSocket boardName outbound
+
+            let wsEvents = fmapMaybe (\case BoardEvent ev -> Just ev; _ -> Nothing) serverMsgs
+                accessEvents = fmapMaybe (\case AccessInfo you a -> Just (you, a); _ -> Nothing) serverMsgs
+                deniedEvents = fmapMaybe (\case AccessDenied d -> Just d; _ -> Nothing) serverMsgs
 
             modelDyn <- foldDyn Main.applyEvents
                                 Main.initModel
                                 frontendEvents
 
-            mainEvents <- Main.widget modelDyn
+            -- Shown only after the first AccessInfo, so the default is never seen.
+            accessDyn <- holdDyn ("", Access "" mempty False) accessEvents
+            status <- holdUniqDyn =<< holdDyn Connecting
+              (leftmost [Blocked <$> deniedEvents, Open <$ accessEvents])
 
-            let frontendEvents = mergeList [mainEvents, wsEvents]
+            views <- widgetHold (text "Connecting..." >> pure (never, never)) . ffor (updated status) $ \case
+              Connecting -> text "Connecting..." >> pure (never, never)
+              Blocked denied -> Access.deniedView boardName denied >> pure (never, never)
+              Open -> do
+                accessChanges <- Access.widget accessDyn
+                boardEvents <- Main.widget modelDyn
+                pure (boardEvents, accessChanges)
+
+            let mainEvents = switchDyn (fst <$> views)
+                frontendEvents = mergeList [mainEvents, wsEvents]
+                outbound = mergeWith (<>)
+                  [ pure . ClientBoardEvent <$> mainEvents
+                  , pure <$> switchDyn (snd <$> views)
+                  ]
 
             pure ()
 

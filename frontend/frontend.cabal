@@ -180,7 +180,9 @@ library
     import:           common
     exposed-modules:  Frontend
                       Frontend.Paths
+                      Protocol
     other-modules:    WebSocket
+                      Widget.Access
                       Widget.ActionItems
                       Widget.Cards
                       Widget.Columns

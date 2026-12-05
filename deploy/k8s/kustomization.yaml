@@ -19,3 +19,5 @@ configMapGenerator:
   - name: reflex-retro
     literals:
       - BOARD_BUCKET=CHANGE-ME
+      - BOARD_CREATORS=CHANGE-ME
+      - IAP_AUDIENCE=

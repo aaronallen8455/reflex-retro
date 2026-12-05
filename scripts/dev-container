@@ -18,6 +18,9 @@
 #               nix store volume.
 #   --no-shell  run the command directly in the container, not in the nix
 #               shell (e.g. nix-build, which needs no dev shell)
+#
+# Commands see AUTH_DEV_USER (default dev@example.com), so the backend signs
+# everyone in as that user, and BOARD_CREATORS if it is set here.
 set -euo pipefail
 
 NAME=reflex-retro-dev
@@ -72,12 +75,14 @@ fi
 
 tty=()
 [[ -t 0 && -t 1 ]] && tty=(-it)
+envs=(-e "AUTH_DEV_USER=${AUTH_DEV_USER:-dev@example.com}")
+[[ -n ${BOARD_CREATORS:-} ]] && envs+=(-e "BOARD_CREATORS=$BOARD_CREATORS")
 
 if [[ $SHELL_MODE -eq 0 ]]; then
-  exec docker exec ${tty[@]+"${tty[@]}"} "$NAME" "$@"
+  exec docker exec ${tty[@]+"${tty[@]}"} "${envs[@]}" "$NAME" "$@"
 elif [[ $# -eq 0 ]]; then
-  exec docker exec ${tty[@]+"${tty[@]}"} "$NAME" nix-shell -A haskell-nix
+  exec docker exec ${tty[@]+"${tty[@]}"} "${envs[@]}" "$NAME" nix-shell -A haskell-nix
 else
   # Quote each argument for the shell nix-shell --run starts.
-  exec docker exec ${tty[@]+"${tty[@]}"} "$NAME" nix-shell -A haskell-nix --run "$(printf '%q ' "$@")"
+  exec docker exec ${tty[@]+"${tty[@]}"} "${envs[@]}" "$NAME" nix-shell -A haskell-nix --run "$(printf '%q ' "$@")"
 fi

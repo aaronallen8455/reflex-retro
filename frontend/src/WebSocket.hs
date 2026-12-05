@@ -1,9 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE RecursiveDo #-}
 module WebSocket
   ( connectWebSocket
   ) where
 
+import           Control.Monad.Fix (MonadFix)
 import qualified Data.Aeson as Aeson
 import qualified Data.Text as T
 
@@ -15,13 +17,16 @@ import           Obelisk.Route
 import           Reflex.Dom.Core
 
 import           Common.Route
-import qualified Widget.Main as Main
+import           Protocol (ClientMsg, ServerMsg (..))
 
 -- | Connect to the board's websocket on the host that served the page, so the
 -- same build works on any hostname, port or reverse proxy.
-connectWebSocket :: (JS.MonadJSM m, JS.MonadJSM (Performable m), PerformEvent t m, TriggerEvent t m, PostBuild t m)
-                 => T.Text -> Event t Main.Ev -> m (Event t Main.Ev)
-connectWebSocket boardName outboundEvents = do
+--
+-- Reconnects a second after the connection closes, unless the server denied
+-- access. (reflex-dom's own reconnecting can't be stopped.)
+connectWebSocket :: (JS.MonadJSM m, JS.MonadJSM (Performable m), PerformEvent t m, TriggerEvent t m, PostBuild t m, MonadHold t m, MonadFix m, Adjustable t m)
+                 => T.Text -> Event t [ClientMsg] -> m (Event t ServerMsg)
+connectWebSocket boardName outbound = mdo
   location <- Window.getLocation =<< DOM.currentWindowUnchecked
   protocol <- Location.getProtocol location
   host <- Location.getHost location
@@ -31,12 +36,22 @@ connectWebSocket boardName outboundEvents = do
       wsPath = renderBackendRoute checkedFullRouteEncoder
              $ BackendRouteWebSocket :/ boardName
 
-  ws <- webSocket (wsScheme <> host <> wsPath)
-                  def { _webSocketConfig_send =
-                          pure . Aeson.encode <$> outboundEvents
-                      }
+      connect = do
+        ws <- webSocket (wsScheme <> host <> wsPath)
+                        def { _webSocketConfig_send = map Aeson.encode <$> outbound
+                            , _webSocketConfig_reconnect = False
+                            }
+        pure ( fmapMaybe Aeson.decodeStrict (_webSocket_recv ws)
+             , () <$ _webSocket_close ws )
 
-  let inboundEvents = fmapMaybe Aeson.decodeStrict
-                    $ _webSocket_recv ws
+  connection <- widgetHold connect (connect <$ reconnect)
+  let received = switchDyn (fst <$> connection)
+      closed = switchDyn (snd <$> connection)
 
-  pure inboundEvents
+  denied <- hold False (True <$ ffilter isDenied received)
+  reconnect <- delay 1 (gate (not <$> denied) closed)
+
+  pure received
+  where
+    isDenied (AccessDenied _) = True
+    isDenied _ = False

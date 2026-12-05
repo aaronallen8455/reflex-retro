@@ -303,3 +303,48 @@ div.add-column-wrapper {
 .toast.show-toast {
   transform: translate(-50%, -100%);
 }
+
+/* Who is signed in, and the board's sharing. Leaves room on the right for
+   the absolutely positioned markdown button. */
+.access-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 15px;
+  margin-right: 280px;
+  font-size: 14px;
+}
+
+.access-bar .owner {
+  color: #555;
+}
+
+.share-panel {
+  flex-basis: 100%;
+  max-width: 440px;
+  padding: 10px 15px;
+  border: solid 2px black;
+  border-radius: 15px;
+  background-color: white;
+}
+
+.share-panel ul {
+  padding-left: 0;
+  list-style: none;
+}
+
+.share-panel li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 0;
+}
+
+.share-panel .remove-member {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.access-denied {
+  max-width: 600px;
+}

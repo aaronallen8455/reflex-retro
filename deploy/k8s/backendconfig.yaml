@@ -8,6 +8,12 @@ spec:
   # 30 seconds, would drop every board's connection twice a minute). When it
   # closes, the frontend reconnects and the server resends the board.
   timeoutSec: 3600
+  # Identity-Aware Proxy: visitors sign in with their Google account, and
+  # only those granted the IAP-secured Web App User role get through. With
+  # no OAuth client given, IAP uses a Google-managed one, which admits only
+  # accounts in the organization. Health checks don't go through IAP.
+  iap:
+    enabled: true
   healthCheck:
     type: HTTP
     requestPath: /

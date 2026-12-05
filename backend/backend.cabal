@@ -203,13 +203,15 @@ common common
 library
     import:           common
     cpp-options:      -DNOT_REPL
-    exposed-modules:  Backend
+    exposed-modules:  Auth
+                    , Backend
                     , Paths
                     , Storage
     other-modules:    Paths_backend
     build-depends:    base
                     , aeson
                     , bytestring
+                    , case-insensitive
                     , common
                     , containers
                     , directory
@@ -220,9 +222,12 @@ library
                     , http-client
                     , http-client-tls
                     , http-types
+                    , jose
                     , lens
+                    , mtl
                     , obelisk-backend
                     , obelisk-route
+                    , snap-core
                     , text
                     , time
                     , unix
