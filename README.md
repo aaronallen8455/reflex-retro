@@ -98,10 +98,13 @@ Within the app:
 
 - Only the people in `BOARD_CREATORS` can create boards. Opening a board that
   doesn't exist creates it, with the creator as its owner.
-- A board's owner shares it, from the "Sharing" panel, with particular people
+- A board's owners share it, from the "Sharing" panel, with particular people
   by email, or with everyone in the organization. Everyone with access can
-  edit; only the owner can change who has access. Removing someone closes
-  their open connection.
+  edit; only owners can change who has access. Removing someone closes their
+  open connection.
+- Owners can make anyone they've shared with an owner too. All owners are
+  equal: any owner can add or remove owners, the creator included, but a
+  board always keeps at least one. Removing an owner keeps them as a member.
 - Access is checked when the board's websocket connects, before any board
   data is sent. The websocket only accepts connections from the app's own
   pages (its `Origin` must match its `Host`), so another site can't open one

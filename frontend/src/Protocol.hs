@@ -5,6 +5,7 @@
 module Protocol
   ( Access (..)
   , canOpen
+  , isOwner
   , normalizeEmail
   , Denied (..)
   , ServerMsg (..)
@@ -18,10 +19,12 @@ import qualified Data.Text as T
 
 import           Widget.Main (Ev)
 
--- | Who may open a board. Everyone who can open it can edit it; only the
--- owner can change who has access.
+-- | Who may open a board. Everyone who can open it can edit it; only its
+-- owners can change who has access, owners included. A board always has at
+-- least one owner.
 data Access = Access
-  { accessOwner   :: T.Text
+  { accessOwners  :: S.Set T.Text
+    -- | People with access who aren't owners.
   , accessMembers :: S.Set T.Text
     -- | Anyone who can sign in (everyone in the organization).
   , accessOrgWide :: Bool
@@ -29,9 +32,12 @@ data Access = Access
 
 canOpen :: T.Text -> Access -> Bool
 canOpen user access =
-  user == accessOwner access
+  isOwner user access
     || user `S.member` accessMembers access
     || accessOrgWide access
+
+isOwner :: T.Text -> Access -> Bool
+isOwner user access = user `S.member` accessOwners access
 
 -- | Lower-case an email address, or 'Nothing' if it doesn't look like one.
 normalizeEmail :: T.Text -> Maybe T.Text
@@ -47,8 +53,8 @@ normalizeEmail raw =
 -- | Why the server refused to open a board.
 data Denied
   = NotSignedIn
-    -- | The board's owner, to ask for access.
-  | NoAccess T.Text
+    -- | The board's owners, to ask for access.
+  | NoAccess (S.Set T.Text)
     -- | The board doesn't exist, and this user can't create boards.
   | NoSuchBoard
   deriving stock (Show, Eq)
@@ -63,9 +69,8 @@ data ServerMsg
 
 data ClientMsg
   = ClientBoardEvent Ev
-    -- | Owner only: the new members, and whether the board is open to the
-    -- whole organization.
-  | SetAccess (S.Set T.Text) Bool
+    -- | Owners only: the board's new access. Refused if it has no owners.
+  | SetAccess Access
 
 Aeson.deriveJSON Aeson.defaultOptions ''Access
 Aeson.deriveJSON Aeson.defaultOptions ''Denied

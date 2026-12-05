@@ -55,7 +55,7 @@ frontend = Frontend
                                 frontendEvents
 
             -- Shown only after the first AccessInfo, so the default is never seen.
-            accessDyn <- holdDyn ("", Access "" mempty False) accessEvents
+            accessDyn <- holdDyn ("", Access mempty mempty False) accessEvents
             status <- holdUniqDyn =<< holdDyn Connecting
               (leftmost [Blocked <$> deniedEvents, Open <$ accessEvents])
 

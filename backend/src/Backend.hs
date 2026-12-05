@@ -187,7 +187,7 @@ openBoard store auth boardsMVar boardName email conn = do
                 logMsg $ "Board " <> T.unpack boardName <> " created by " <> T.unpack email
                 -- Saved on the next pass, so its owner is recorded even if
                 -- nothing on it changes.
-                s <- newState (Access email S.empty False) Frontend.initModel True
+                s <- newState (Access (S.singleton email) S.empty False) Frontend.initModel True
                 pure (M.insert boardName s boardMap, Just s)
             | otherwise -> pure (boardMap, Nothing)
 
@@ -203,9 +203,9 @@ openBoard store auth boardsMVar boardName email conn = do
             pure ( s & ssClientIdSeq %~ succ
                      & ssClients . at clientId ?~ Client email conn
                  , Right clientId )
-          else pure (s, Left (accessOwner (_ssAccess s)))
+          else pure (s, Left (accessOwners (_ssAccess s)))
       case joined of
-        Left owner -> deny conn (NoAccess owner)
+        Left owners -> deny conn (NoAccess owners)
         Right clientId -> do
           let disconnect = modifyMVar_ stateMVar
                                        (pure . (ssClients . at clientId .~ Nothing))
@@ -252,23 +252,33 @@ talkToClient serverState clientId email conn = do
 
       pure newState'
 
-    Just (SetAccess members orgWide) -> modifyMVar_ serverState $ \s -> do
-      let owner = accessOwner (_ssAccess s)
+    Just (SetAccess requested) -> modifyMVar_ serverState $ \s -> do
+      let clean = S.fromList . mapMaybe normalizeEmail . S.toList
+          owners = clean (accessOwners requested)
           access = Access
-            { accessOwner = owner
-            , accessMembers = S.delete owner . S.fromList . mapMaybe normalizeEmail $ S.toList members
-            , accessOrgWide = orgWide
+            { accessOwners = owners
+            , accessMembers = clean (accessMembers requested) `S.difference` owners
+            , accessOrgWide = accessOrgWide requested
             }
-      if email /= owner
+      if not (isOwner email (_ssAccess s))
         then do
-          logMsg $ "Ignored an access change from " <> T.unpack email <> ", who isn't the owner"
+          logMsg $ "Ignored an access change from " <> T.unpack email <> ", who isn't an owner"
+          pure s
+        else if S.null owners
+        then do
+          logMsg $ "Ignored an access change from " <> T.unpack email <> " that left no owners"
+          -- Resend the unchanged access, so the client's view stays right.
+          send conn (AccessInfo email (_ssAccess s))
           pure s
         else do
+          when (owners /= accessOwners (_ssAccess s)) $
+            logMsg $ "Owners of a board set by " <> T.unpack email <> ": "
+              <> T.unpack (T.intercalate ", " (S.toList owners))
           -- Update everyone still allowed in; close the others' connections.
           let (staying, leaving) = M.partition ((`canOpen` access) . clientUser) (_ssClients s)
           for_ staying $ \c -> send (clientConn c) (AccessInfo (clientUser c) access)
           for_ leaving $ \c -> do
-            send (clientConn c) (AccessDenied (NoAccess owner))
+            send (clientConn c) (AccessDenied (NoAccess owners))
             WS.sendClose (clientConn c) ("access removed" :: T.Text)
           pure $ s & ssAccess .~ access
                    & ssClients .~ staying

@@ -336,11 +336,15 @@ div.add-column-wrapper {
 .share-panel li {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
   padding: 3px 0;
 }
 
-.share-panel .remove-member {
+.share-panel li span {
+  flex: 1;
+}
+
+.share-panel li button {
   padding: 2px 8px;
   font-size: 12px;
 }
